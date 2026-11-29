@@ -12,7 +12,8 @@ Environment:
   AGHANIM_NO_DELETE
 
 Arguments:
-  --selftest  download and run avaigen.ps1 -selftest
+  -selftest   run avaigen.ps1 with -selftest (default)
+  --selftest  same as -selftest
   --test      dependency check only
   other args are passed to avaigen.ps1
 """
@@ -27,7 +28,6 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
-from typing import Optional
 
 SELF = Path(__file__).resolve()
 HERE = SELF.parent
@@ -45,11 +45,11 @@ DELETE_SOURCE = os.environ.get("AGHANIM_DELETE_SOURCE", "")
 CLEANUP_FILES = os.environ.get("AGHANIM_CLEANUP_FILES", "")
 
 
-def log(msg: str) -> None:
+def log(msg):
     print(f"[aghanim-check] {msg}", flush=True)
 
 
-def gitignore_path() -> Path:
+def gitignore_path():
     """Find the git repository root; fall back to the working directory."""
     for parent in (WORKDIR, *WORKDIR.parents):
         if (parent / ".git").exists():
@@ -57,7 +57,7 @@ def gitignore_path() -> Path:
     return WORKDIR / ".gitignore"
 
 
-def add_to_gitignore() -> None:
+def add_to_gitignore():
     path = gitignore_path()
     line = DEST.name
     old = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
@@ -71,7 +71,7 @@ def add_to_gitignore() -> None:
     log(f"added {line} to {path}")
 
 
-def github_token() -> Optional[str]:
+def github_token():
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         return token.strip()
@@ -95,7 +95,7 @@ def github_token() -> Optional[str]:
     return None
 
 
-def download_remote() -> bytes:
+def download_remote():
     token = github_token()
     if token:
         url = f"https://api.github.com/repos/{REPO}/contents/{REMOTE}?ref={BRANCH}"
@@ -116,7 +116,7 @@ def download_remote() -> bytes:
         return resp.read()
 
 
-def download() -> bytes:
+def download():
     try:
         return download_remote()
     except Exception as exc:
@@ -126,7 +126,7 @@ def download() -> bytes:
         raise
 
 
-def find_pwsh() -> Optional[str]:
+def find_pwsh():
     found = shutil.which("pwsh")
     if found:
         return found
@@ -151,7 +151,7 @@ def find_pwsh() -> Optional[str]:
     return None
 
 
-def main() -> int:
+def main():
     argv = list(sys.argv[1:])
 
     # lightweight validation for setup.py: no download, no launch
@@ -163,8 +163,8 @@ def main() -> int:
         log(f"--test ok: {pwsh}")
         return 0
 
-    # --selftest is our flag; avaigen.ps1 expects -selftest
-    argv = [a for a in argv if a != "--selftest"]
+    # -selftest is passed to avaigen.ps1 by default; --selftest is accepted too
+    argv = ["-selftest" if a == "--selftest" else a for a in argv]
 
     WORKDIR.mkdir(parents=True, exist_ok=True)
     try:
