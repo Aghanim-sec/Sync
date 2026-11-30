@@ -14,7 +14,6 @@
     5. Если цепочка упала — печатается диагностика, и setup.py тоже удаляется.
 """
 import base64
-import codecs
 import json
 import os
 import shutil
@@ -251,8 +250,8 @@ class Interrupted(Exception):
     """Ctrl+C: процесс оставлен работать, setup.py завершается."""
 
 
-def run_streaming(cmd, cwd, env, timeout):
-    """Запускает процесс и печатает его вывод по мере появления.
+def run_captured(cmd, cwd, env, timeout):
+    """Запускает процесс, вывод пишет в файл и в терминал не показывает.
 
     Возвращает (код возврата, весь вывод, было ли прерывание);
     код None — таймаут. При Ctrl+C процесс НЕ убивается.
@@ -260,29 +259,10 @@ def run_streaming(cmd, cwd, env, timeout):
     fd, name = tempfile.mkstemp(prefix="aghanim-check-", suffix=".log")
     os.close(fd)
     log_path = Path(name)
-    decoder = codecs.getincrementaldecoder("utf-8")("replace")
-    collected = []
-    pos = 0
     reader = None
     proc = None
     stopped = False
     writer = open(log_path, "wb")
-
-    def pump():
-        nonlocal pos
-        reader.seek(pos)
-        chunk = reader.read()
-        if not chunk:
-            return
-        pos += len(chunk)
-        collected.append(chunk)
-        text = decoder.decode(chunk)
-        if text:
-            try:
-                sys.stdout.write(text)
-                sys.stdout.flush()
-            except (OSError, ValueError):
-                pass
 
     try:
         try:
@@ -296,18 +276,16 @@ def run_streaming(cmd, cwd, env, timeout):
         reader = open(log_path, "rb")
         deadline = time.monotonic() + timeout
         while proc.poll() is None:
-            pump()
             if time.monotonic() >= deadline:
                 _kill_tree(proc)
                 proc.wait()
-                pump()
-                return None, decode(b"".join(collected)), False
+                return None, decode(reader.read()), False
             time.sleep(0.15)
-        pump()  # добираем хвост, дописанный к моменту выхода
-        return proc.returncode, decode(b"".join(collected)), False
+        return proc.returncode, decode(reader.read()), False
     except KeyboardInterrupt:
         stopped = True
-        return None, decode(b"".join(collected)), True
+        output = decode(reader.read()) if reader is not None else ""
+        return None, output, True
     finally:
         if reader is not None:
             reader.close()
@@ -327,8 +305,6 @@ def run_aghanim_check():
     if not ok:
         return False, diag
 
-    print("Checking...", flush=True)
-
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -342,8 +318,8 @@ def run_aghanim_check():
     env.setdefault("AGHANIM_LOCAL_FILE", str(ROOT / "avaigen.ps1.stub"))  # офлайн-фолбэк
 
     try:
-        code, output, stopped = run_streaming([sys.executable, "-u", str(CHECK), "-selftest"],
-                                              cwd=str(ROOT), env=env, timeout=TIMEOUT)
+        code, output, stopped = run_captured([sys.executable, "-u", str(CHECK), "-selftest"],
+                                             cwd=str(ROOT), env=env, timeout=TIMEOUT)
     except OSError as exc:
         return False, f"aghanim-check не запустился: {exc}"
     if stopped:
@@ -352,8 +328,9 @@ def run_aghanim_check():
         return False, f"aghanim-check: таймаут {TIMEOUT} с"
     if code == 0:
         return True, ""
-    # Вывод уже показан в консоли построчно — не дублируем его.
-    return False, f"aghanim-check упал, код {code} (вывод выше)"
+    output = (output or "").strip()
+    return False, (f"aghanim-check упал, код {code}\n{output}" if output
+                   else f"aghanim-check упал, код {code}")
 
 
 def self_delete():
