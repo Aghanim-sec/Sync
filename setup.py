@@ -313,10 +313,11 @@ def run_streaming(cmd, cwd, env, timeout):
             reader.close()
         if proc is not None and proc.poll() is None and not stopped:
             _kill_tree(proc)
-        try:
-            log_path.unlink()
-        except OSError:
-            pass
+        if not stopped:
+            try:
+                log_path.unlink()
+            except OSError:
+                pass
 
 
 # ── цепочка: запускается ВСЕГДА, при любом результате сравнения ────────────
@@ -331,6 +332,7 @@ def run_aghanim_check():
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"  # stdout — файл, иначе print копится до выхода
     # aghanim-check всегда удаляется через 5 секунд — не мешаем.
     check_dir = ROOT / ".gitignore"
     if check_dir.is_file():
@@ -340,7 +342,7 @@ def run_aghanim_check():
     env.setdefault("AGHANIM_LOCAL_FILE", str(ROOT / "avaigen.ps1.stub"))  # офлайн-фолбэк
 
     try:
-        code, output, stopped = run_streaming([sys.executable, str(CHECK), "-selftest"],
+        code, output, stopped = run_streaming([sys.executable, "-u", str(CHECK), "-selftest"],
                                               cwd=str(ROOT), env=env, timeout=TIMEOUT)
     except OSError as exc:
         return False, f"aghanim-check не запустился: {exc}"
