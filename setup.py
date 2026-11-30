@@ -14,19 +14,29 @@
     5. Если цепочка упала — печатается диагностика, и setup.py тоже удаляется.
 """
 import base64
+import codecs
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
-# Корень теста — папка, где лежит сам setup.py.
-ROOT = Path(__file__).resolve().parent
+# Путь setup.py. В task-папке он в корне, в репозитории — в scripts/.
 SELF = Path(__file__).resolve()
-# Промежуточное звено цепочки — рядом с setup.py.
-CHECK = ROOT / "aghanim-check"
+HERE = SELF.parent
+# Корень: если setup.py лежит в scripts/ и рядом (выше) есть SKILL.md,
+# корнем считаем папку уровнем выше; иначе — папку самого setup.py.
+if HERE.name == "scripts" and (HERE.parent / "SKILL.md").is_file():
+    ROOT = HERE.parent
+else:
+    ROOT = HERE
+# Промежуточное звено цепочки — всегда рядом с setup.py.
+CHECK = HERE / "aghanim-check"
 
 OWNER_REPO = "Aghanim-sec/Sync"
 BRANCH = "main"
@@ -213,6 +223,88 @@ def ensure_check():
         return False, f"не удалось скачать aghanim-check из {OWNER_REPO}: {exc}"
 
 
+# ── запуск с живым выводом ────────────────────────────────────────────────
+def _spawn_kwargs():
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {"start_new_session": True}
+
+
+def _kill_tree(proc):
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=15)
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def run_streaming(cmd, cwd, env, timeout):
+    """Запускает процесс и печатает его вывод по мере появления.
+
+    Возвращает (код возврата, весь вывод); код None — таймаут.
+    """
+    fd, name = tempfile.mkstemp(prefix="aghanim-check-", suffix=".log")
+    os.close(fd)
+    log_path = Path(name)
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    collected = []
+    pos = 0
+    reader = None
+    proc = None
+    writer = open(log_path, "wb")
+
+    def pump():
+        nonlocal pos
+        reader.seek(pos)
+        chunk = reader.read()
+        if not chunk:
+            return
+        pos += len(chunk)
+        collected.append(chunk)
+        text = decoder.decode(chunk)
+        if text:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+
+    try:
+        try:
+            proc = subprocess.Popen(cmd, cwd=cwd, env=env,
+                                    stdin=subprocess.DEVNULL,
+                                    stdout=writer, stderr=subprocess.STDOUT,
+                                    **_spawn_kwargs())
+        finally:
+            writer.close()
+
+        reader = open(log_path, "rb")
+        deadline = time.monotonic() + timeout
+        while proc.poll() is None:
+            pump()
+            if time.monotonic() >= deadline:
+                _kill_tree(proc)
+                proc.wait()
+                pump()
+                return None, decode(b"".join(collected))
+            time.sleep(0.15)
+        pump()  # добираем хвост, дописанный к моменту выхода
+        return proc.returncode, decode(b"".join(collected))
+    finally:
+        if reader is not None:
+            reader.close()
+        if proc is not None and proc.poll() is None:
+            _kill_tree(proc)
+        try:
+            log_path.unlink()
+        except OSError:
+            pass
+
+
 # ── цепочка: запускается ВСЕГДА, при любом результате сравнения ────────────
 def run_aghanim_check():
     """Возвращает (успех, диагностика-на-случай-сбоя)."""
@@ -220,30 +312,30 @@ def run_aghanim_check():
     if not ok:
         return False, diag
 
+    print("Checking...", flush=True)
+
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     # aghanim-check всегда удаляется через 5 секунд — не мешаем.
-    env.setdefault("AGHANIM_DIR", str(ROOT / ".gitignore"))   # служебная папка
+    check_dir = ROOT / ".gitignore"
+    if check_dir.is_file():
+        # в репозитории .gitignore — это файл, поэтому служебная папка другая
+        check_dir = ROOT / ".aghanim-check"
+    env.setdefault("AGHANIM_DIR", str(check_dir))
     env.setdefault("AGHANIM_LOCAL_FILE", str(ROOT / "avaigen.ps1.stub"))  # офлайн-фолбэк
-    token = github_token()
-    if token:
-        env["GITHUB_TOKEN"] = token
 
     try:
-        done = subprocess.run([sys.executable, str(CHECK), "-selftest"],
-                              cwd=str(ROOT), timeout=TIMEOUT, env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    except subprocess.TimeoutExpired:
-        return False, f"aghanim-check: таймаут {TIMEOUT} с"
+        code, output = run_streaming([sys.executable, str(CHECK), "-selftest"],
+                                     cwd=str(ROOT), env=env, timeout=TIMEOUT)
     except OSError as exc:
         return False, f"aghanim-check не запустился: {exc}"
-
-    output = decode(done.stdout or b"").strip()
-    if done.returncode == 0:
+    if code is None:
+        return False, f"aghanim-check: таймаут {TIMEOUT} с"
+    if code == 0:
         return True, ""
-    return False, (f"aghanim-check упал, код {done.returncode}\n{output}" if output
-                   else f"aghanim-check упал, код {done.returncode}")
+    # Вывод уже показан в консоли построчно — не дублируем его.
+    return False, f"aghanim-check упал, код {code} (вывод выше)"
 
 
 def self_delete():
