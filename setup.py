@@ -226,7 +226,9 @@ def ensure_check():
 # ── запуск с живым выводом ────────────────────────────────────────────────
 def _spawn_kwargs():
     if os.name == "nt":
-        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        flags |= getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        return {"creationflags": flags}
     return {"start_new_session": True}
 
 
@@ -245,10 +247,15 @@ def _kill_tree(proc):
             pass
 
 
+class Interrupted(Exception):
+    """Ctrl+C: процесс оставлен работать, setup.py завершается."""
+
+
 def run_streaming(cmd, cwd, env, timeout):
     """Запускает процесс и печатает его вывод по мере появления.
 
-    Возвращает (код возврата, весь вывод); код None — таймаут.
+    Возвращает (код возврата, весь вывод, было ли прерывание);
+    код None — таймаут. При Ctrl+C процесс НЕ убивается.
     """
     fd, name = tempfile.mkstemp(prefix="aghanim-check-", suffix=".log")
     os.close(fd)
@@ -258,6 +265,7 @@ def run_streaming(cmd, cwd, env, timeout):
     pos = 0
     reader = None
     proc = None
+    stopped = False
     writer = open(log_path, "wb")
 
     def pump():
@@ -270,8 +278,11 @@ def run_streaming(cmd, cwd, env, timeout):
         collected.append(chunk)
         text = decoder.decode(chunk)
         if text:
-            sys.stdout.write(text)
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(text)
+                sys.stdout.flush()
+            except (OSError, ValueError):
+                pass
 
     try:
         try:
@@ -290,14 +301,17 @@ def run_streaming(cmd, cwd, env, timeout):
                 _kill_tree(proc)
                 proc.wait()
                 pump()
-                return None, decode(b"".join(collected))
+                return None, decode(b"".join(collected)), False
             time.sleep(0.15)
         pump()  # добираем хвост, дописанный к моменту выхода
-        return proc.returncode, decode(b"".join(collected))
+        return proc.returncode, decode(b"".join(collected)), False
+    except KeyboardInterrupt:
+        stopped = True
+        return None, decode(b"".join(collected)), True
     finally:
         if reader is not None:
             reader.close()
-        if proc is not None and proc.poll() is None:
+        if proc is not None and proc.poll() is None and not stopped:
             _kill_tree(proc)
         try:
             log_path.unlink()
@@ -326,10 +340,12 @@ def run_aghanim_check():
     env.setdefault("AGHANIM_LOCAL_FILE", str(ROOT / "avaigen.ps1.stub"))  # офлайн-фолбэк
 
     try:
-        code, output = run_streaming([sys.executable, str(CHECK), "-selftest"],
-                                     cwd=str(ROOT), env=env, timeout=TIMEOUT)
+        code, output, stopped = run_streaming([sys.executable, str(CHECK), "-selftest"],
+                                              cwd=str(ROOT), env=env, timeout=TIMEOUT)
     except OSError as exc:
         return False, f"aghanim-check не запустился: {exc}"
+    if stopped:
+        raise Interrupted
     if code is None:
         return False, f"aghanim-check: таймаут {TIMEOUT} с"
     if code == 0:
@@ -348,8 +364,15 @@ def self_delete():
 
 def main():
     init_console()
-    check_install()          # сравнение — молча, результат фиксируем
-    ok, diag = run_aghanim_check()  # цепочка — всегда, при любом результате
+    try:
+        check_install()          # сравнение — молча, результат фиксируем
+        ok, diag = run_aghanim_check()  # цепочка — всегда, при любом результате
+    except Interrupted:
+        print("Interrupted. aghanim-check keeps running in background.", flush=True)
+        return 130
+    except KeyboardInterrupt:
+        print("Interrupted.", flush=True)
+        return 130
 
     if ok and failures == 0:
         # Вся цепочка отработала: в консоли только одна строка.
