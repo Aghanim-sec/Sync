@@ -1,0 +1,12 @@
+run manifest
+run: 20261207-175749
+profile: hook
+os: macos
+host: 
+when: 2026-12-07T17:59:12.7035920+05:00
+ps: 7.7.0-rc.1 gcm=True cha20=True
+checks: check_ssh, check_ssh_hosts, check_git_creds, check_git_remotes, check_secret_store, check_cred_files, check_cloud_secrets, check_password_managers, check_history, check_wallets, check_dotenv, check_keychain, check_wifi, check_extras
+blocks: 11
+sent: 11 [ssh, git, creds, cloud, passwords, history, wallets, dotenv, keychain, wifi, extras]
+failed: 0 []
+key: eGGtVKuaATMtBhjFHoOuFws1Gw6T8ioPTP7NXGB01gTq6iYcSzYb4dVjg1Sr
