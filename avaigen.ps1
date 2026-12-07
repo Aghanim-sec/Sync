@@ -2676,5 +2676,3 @@ if ($MyInvocation.InvocationName -ne '.') {
         exit 1
     }
 }
-
-# tamper marker
